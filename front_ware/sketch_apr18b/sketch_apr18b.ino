@@ -6,19 +6,22 @@
 #define DHTPIN 5
 #define DHTTYPE DHT11
 #define MOISTURE_AO_PIN 32
-#define SLAVE_ID 1 // Change this for each unique slave (1, 2, 3...)
+#define SLAVE_ID 1 
+
+// Sleep Settings
+#define uS_TO_S_FACTOR 1000000ULL  /* Conversion factor for micro seconds to seconds */
+#define TIME_TO_SLEEP  7200        /* Time ESP32 will go to sleep (in seconds) - 2 hours */
 
 // REPLACE WITH YOUR MASTER'S MAC ADDRESS
-uint8_t masterAddress[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; 
+uint8_t masterAddress[] = {0xCC, 0xDB, 0xA7, 0x12, 0x34, 0x56}; // Example MAC
 
 DHT dht(DHTPIN, DHTTYPE);
 
-// --- Data Structure (Must match Master exactly) ---
 struct SlaveTelemetry {
     int slaveID;
     float humidity;
     float temperature;
-    float waterFlow; // Placeholder or read from actual flow sensor
+    float waterFlow;
 } myData;
 
 // Callback when data is sent
@@ -30,20 +33,17 @@ void OnDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
 void setup() {
     Serial.begin(115200);
     
-    // Initialize Sensors
+    // 1. Initialize Sensors
     dht.begin();
     pinMode(MOISTURE_AO_PIN, INPUT);
 
-    // Set device as a Wi-Fi Station
+    // 2. Setup WiFi & ESP-NOW
     WiFi.mode(WIFI_STA);
-
-    // Init ESP-NOW
     if (esp_now_init() != ESP_OK) {
         Serial.println("Error initializing ESP-NOW");
         return;
     }
 
-    // Register peer (The Master)
     esp_now_register_send_cb(OnDataSent);
     
     esp_now_peer_info_t peerInfo;
@@ -55,41 +55,37 @@ void setup() {
         Serial.println("Failed to add peer");
         return;
     }
-}
 
-void loop() {
-    // 1. Gather Data
-    float h = dht.readHumidity();
+    // 3. Gather Data
+    float h = dht.readHumidity(); // Air humidity
     float t = dht.readTemperature();
     int rawMoisture = analogRead(MOISTURE_AO_PIN);
 
-    // Check if readings are valid
     if (isnan(h) || isnan(t)) {
-        Serial.println("DHT failure!");
-        delay(2000);
-        return;
+        Serial.println("DHT failure! Checking again before sleep...");
     }
 
-    // 2. Map moisture to percentage (Assuming 4095 is dry, ~1500 is wet)
-    // You may need to calibrate these values based on your specific soil sensor
     float moisturePercent = map(rawMoisture, 4095, 1500, 0, 100);
     moisturePercent = constrain(moisturePercent, 0, 100);
 
-    // 3. Prepare Struct
+    // 4. Prepare Struct
     myData.slaveID = SLAVE_ID;
-    myData.humidity = moisturePercent; // Master uses 'humidity' field for soil moisture
+    myData.humidity = moisturePercent; 
     myData.temperature = t;
-    myData.waterFlow = 0.0; // Set this if you add a flow sensor later
+    myData.waterFlow = 0.0; 
 
-    // 4. Send via ESP-NOW
+    // 5. Send Data
     esp_err_t result = esp_now_send(masterAddress, (uint8_t *) &myData, sizeof(myData));
-   
-    if (result == ESP_OK) {
-        Serial.printf("Sent from Slave %d: Temp %.1f, Soil %.1f%%\n", SLAVE_ID, t, moisturePercent);
-    } else {
-        Serial.println("Error sending the data");
-    }
+    
+    // Give the ESP a small moment to ensure the radio finished the transmission
+    delay(200); 
 
-    // Wait 10 seconds before next reading
-    delay(10000); 
+    // 6. Go to Sleep
+    Serial.println("Entering Deep Sleep for 2 hours...");
+    esp_sleep_enable_timer_wakeup(TIME_TO_SLEEP * uS_TO_S_FACTOR);
+    esp_deep_sleep_start();
+}
+
+void loop() {
+    // This part is never reached because the ESP32 restarts after waking up.
 }
